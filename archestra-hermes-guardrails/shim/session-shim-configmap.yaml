@@ -1,0 +1,164 @@
+---
+# Session shim: Archestra needs a stable identity for each Hermes conversation.
+#
+# OpenShell strips every caller header except content-type, accept,
+# accept-encoding and user-agent, so Hermes cannot send X-Appa-Session-ID
+# directly. Hermes can render "Session ID: <id>" into the system prompt when
+# HERMES_TUI_PASS_SESSION_ID=1. This shim reads that line, adds the header, and
+# refuses to forward a model call without one.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: appa-session-shim
+  namespace: agent-demo
+data:
+  shim.js: |
+    "use strict";
+
+    const http = require("http");
+    const https = require("https");
+    const { URL } = require("url");
+
+    const PORT = Number.parseInt(process.env.PORT || "8080", 10);
+    const UPSTREAM = new URL(
+      process.env.UPSTREAM_URL ||
+        "http://archestra-platform.archestra.svc.cluster.local:3000",
+    );
+    const MAX_BODY = 32 * 1024 * 1024;
+
+    function readBody(req) {
+      return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        req.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > MAX_BODY) {
+            reject(new Error("request body too large"));
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("end", () => resolve(Buffer.concat(chunks)));
+        req.on("error", reject);
+      });
+    }
+
+    function textsFromContent(content) {
+      if (typeof content === "string") return [content];
+      if (!Array.isArray(content)) return [];
+      return content
+        .map((part) => (part && typeof part.text === "string" ? part.text : undefined))
+        .filter(Boolean);
+    }
+
+    function sessionIdFromBody(body) {
+      let parsed;
+      try {
+        parsed = JSON.parse(body.toString("utf8"));
+      } catch {
+        return undefined;
+      }
+      const messages = Array.isArray(parsed && parsed.messages) ? parsed.messages : [];
+      // Hermes renders "Session ID: <id>" in the system prompt when
+      // HERMES_TUI_PASS_SESSION_ID=1. The prompt may be split across content
+      // parts; scan each part.
+      const pattern = /(?:^|\n)Session ID:\s*([^\s\n]+)/;
+      for (const message of messages) {
+        for (const text of textsFromContent(message && message.content)) {
+          const match = pattern.exec(text);
+          if (match) return match[1];
+        }
+      }
+      return undefined;
+    }
+
+    function isSessionlessAllowed(method, path) {
+      return method === "GET" && (path === "/v1/models" || path.startsWith("/v1/models/"));
+    }
+
+    const server = http.createServer(async (req, res) => {
+      if (req.url === "/healthz") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok\n");
+        return;
+      }
+
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        res.writeHead(413, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "request body too large" }));
+        return;
+      }
+
+      let sessionId = req.headers["x-appa-session-id"];
+      if (Array.isArray(sessionId)) sessionId = sessionId[0];
+      if (!sessionId) sessionId = sessionIdFromBody(body);
+
+      if (!sessionId && !isSessionlessAllowed(req.method, req.url || "")) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "missing session ID; refusing to forward an unguarded request",
+          }),
+        );
+        return;
+      }
+
+      const headers = { ...req.headers };
+      delete headers.host;
+      delete headers["content-length"];
+      if (sessionId) headers["x-appa-session-id"] = sessionId;
+      headers["content-length"] = Buffer.byteLength(body);
+
+      const target = new URL(req.url || "/", UPSTREAM);
+      const client = target.protocol === "https:" ? https : http;
+      const upstreamReq = client.request(
+        {
+          protocol: target.protocol,
+          hostname: target.hostname,
+          port: target.port || (target.protocol === "https:" ? 443 : 80),
+          path: target.pathname + target.search,
+          method: req.method,
+          headers,
+        },
+        (upstreamRes) => {
+          const responseHeaders = { ...upstreamRes.headers };
+          delete responseHeaders.connection;
+          delete responseHeaders["transfer-encoding"];
+          res.writeHead(upstreamRes.statusCode || 502, responseHeaders);
+          upstreamRes.pipe(res);
+        },
+      );
+
+      upstreamReq.on("error", () => {
+        if (!res.headersSent) {
+          res.writeHead(502, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "upstream unavailable" }));
+        } else {
+          res.destroy();
+        }
+      });
+
+      if (sessionId) {
+        console.log(
+          JSON.stringify({
+            event: "forward",
+            method: req.method,
+            path: req.url,
+            session_id: sessionId,
+          }),
+        );
+      }
+      upstreamReq.end(body);
+    });
+
+    // LLM responses can stream for minutes; do not let Node's default request
+    // timeouts cut them off.
+    server.requestTimeout = 0;
+    server.headersTimeout = 0;
+    server.listen(PORT, "0.0.0.0", () => {
+      console.log(`appa-session-shim listening on ${PORT} -> ${UPSTREAM.origin}${UPSTREAM.pathname}`);
+    });

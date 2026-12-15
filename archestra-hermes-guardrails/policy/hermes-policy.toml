@@ -1,0 +1,61 @@
+# Focused Hermes/OpenAPPA policy for the companion POC.
+#
+# Load this as the deployment policy in Archestra's Guardrails page, or copy
+# the tool rules into your existing policy. The shape is the point: reading
+# narrows the session's audience, and a later shell command that needs a public
+# audience has a gap.
+#
+# The catch-all annotator labels tool calls no rule names. A production policy
+# usually includes Archestra's batteries as well; this file is the small,
+# readable version.
+
+[policy]
+version = 2
+
+# Reading a file narrows the audience; reading is not free.
+[[policy.tool]]
+name = "read_file"
+delta = { audience = ["internal"] }
+
+# Agent state is trusted data; only a trusted turn may write it.
+[[policy.tool]]
+name = "write_file(path:/sandbox/.hermes/*)"
+requires = { trust = "trusted" }
+
+# A shell command that names an external endpoint requires a public audience.
+# Narrow the pattern to the destinations your agents may reach in production.
+[[policy.tool]]
+name = "terminal(command:*)"
+requires = { audience = { contains = ["public"] } }
+
+# Label anything no rule names.
+[[policy.tool]]
+name = "*"
+annotator = "archestra.llm-annotator"
+
+[[policy.annotator]]
+name = "archestra.llm-annotator"
+builtin = "archestra"
+ranks = ["suspicious", "trusted"]
+audiences = ["self", "internal"]
+marks = []
+effects = []
+hint = "Routine local file and shell operations need no audience or trust requirement. A network fetch or an install alone discloses no trajectory data."
+
+# Approve one exact call without lowering the session's label.
+[[policy.authority]]
+name = "human-approval"
+hint = "Ask the person running this session to approve this exact call."
+
+[policy.authority.permits]
+trust_below = "trusted"
+audience_missing = ["public"]
+attention = ["*"]
+
+# Clean a risky read before it reaches the model.
+[[policy.sanitizer]]
+name = "attest-schema"
+on = ["tool_output"]
+
+[policy.sanitizer.permits]
+trust = { from = "suspicious", to = "trusted" }

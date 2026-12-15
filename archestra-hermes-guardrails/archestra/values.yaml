@@ -1,0 +1,38 @@
+# Minimal Archestra values for the companion POC.
+# Install with the quickstart script or:
+#   helm upgrade --install archestra-platform \
+#     oci://ghcr.io/archestra-ai/helm-charts/archestra-platform \
+#     --version 1.5.2 --namespace archestra -f values.yaml --wait
+archestra:
+  imageTag: "1.5.2"
+  env:
+    # Adjust if you expose the UI through an Ingress or port-forward.
+    ARCHESTRA_FRONTEND_URL: "http://localhost:3000"
+    ARCHESTRA_TRUST_PROXY: "true"
+  authSecret:
+    existingSecretName: archestra-platform-auth
+    existingSecretKey: ARCHESTRA_AUTH_SECRET
+    existingSessionSecretKey: ARCHESTRA_AUTH_SESSION_SECRET
+    existingSecretsEncryptionSecretKey: ARCHESTRA_SECRETS_ENCRYPTION_SECRET
+    existingOfferSigningSecretKey: ARCHESTRA_OPENAPPA_OFFER_SIGNING_SECRET
+  # The POC uses the LLM proxy and Guardrails, not the orchestrator.
+  orchestrator:
+    enabled: false
+  networkPolicyProbe:
+    enabled: false
+  replicaCount: 1
+  worker:
+    replicaCount: 1
+postgresql:
+  enabled: true
+  auth:
+    database: archestra
+    username: archestra
+    existingSecret: archestra-platform-postgresql
+    secretKeys:
+      adminPasswordKey: postgres-password
+      userPasswordKey: password
+  primary:
+    persistence:
+      enabled: true
+      size: 10Gi

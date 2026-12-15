@@ -1,0 +1,44 @@
+# Hermes / NemoClaw values for the companion POC.
+#
+# Point an existing Hermes sandbox at the session shim and declare the
+# NemoClaw L7 policy for the shim endpoint. The model credential is the
+# Archestra virtual key in the `model-api-key` Secret; the provider record
+# lives in OpenShell, not in the sandbox.
+agent:
+  env:
+    # Hermes renders "Session ID: <id>" into the system prompt; the shim
+    # copies it into X-Appa-Session-ID for Archestra.
+    HERMES_TUI_PASS_SESSION_ID: "1"
+
+  model:
+    providerType: openai
+    name: openrouter/auto
+    baseUrl: http://appa-session-shim.agent-demo.svc.cluster.local:8080/v1/openrouter
+    allowInsecureHttp: true
+    insecureHttpAcknowledgement: I_ACKNOWLEDGE_PLAINTEXT_MODEL_CREDENTIALS
+    api: openai-completions
+    contextWindow: 131072
+    requestTimeoutSeconds: 600
+    verifyEndpoint: false
+    apiKeySecretRef:
+      name: model-api-key
+
+  # NemoClaw's L7 policy. Cilium allows the packet; this allow-list decides
+  # which process and which request may make the call.
+  policy:
+    networkPolicies:
+      provider_shim:
+        name: provider_shim
+        endpoints:
+          - host: appa-session-shim.agent-demo.svc.cluster.local
+            port: 8080
+            protocol: rest
+            enforcement: enforce
+            rules:
+              - allow: { method: POST, path: "/**" }
+              - allow: { method: GET, path: "/**" }
+        binaries:
+          - { path: /opt/openshell/bin/openshell-sandbox }
+          - { path: /usr/local/bin/hermes }
+          - { path: /usr/bin/python3* }
+          - { path: /usr/bin/curl }
