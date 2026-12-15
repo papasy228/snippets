@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: appa-session-shim
+  namespace: agent-demo
+  labels:
+    app.kubernetes.io/name: appa-session-shim
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: appa-session-shim
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

@@ -1,0 +1,70 @@
+# L3/L4 confinement for the Hermes sandbox.
+#
+# Cilium selects the sandbox pod by the label the agent-sandbox controller
+# sets. The sandbox may reach only cluster DNS, the OpenShell gateway and the
+# session shim; everything else is dropped.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: hermes-sandbox-egress
+  namespace: agent-demo
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: agents.x-k8s.io/sandbox-name-hash
+        operator: Exists
+  enableDefaultDeny:
+    egress: true
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-demo
+            k8s:app.kubernetes.io/name: openshell
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-demo
+            k8s:app.kubernetes.io/name: appa-session-shim
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+# Only sandbox pods (and the host, for probes) may call the shim.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: appa-session-shim-ingress
+  namespace: agent-demo
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: appa-session-shim
+  enableDefaultDeny:
+    ingress: true
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: agents.x-k8s.io/sandbox-name-hash
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
